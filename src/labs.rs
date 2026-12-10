@@ -1065,6 +1065,21 @@ mod tests {
     }
 
     #[test]
+    fn the_zoom_speaker_names_lab_is_a_macos_meetings_lab_off_by_default() {
+        let feature = Feature::ZoomSpeakerNames;
+        assert_eq!(feature.name(), "zoom-speaker-names");
+        assert_eq!(feature.settings_key(), "labs.zoom_speaker_names");
+        assert_eq!(feature.title(), "Zoom speaker names");
+        assert_eq!(feature.group(), Group::Meetings);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261209);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert_eq!(Feature::from_name("zoom-speaker-names"), Some(feature));
+    }
+
+    #[test]
     fn the_classic_indicator_lab_ships_on_every_os_and_is_off_by_default() {
         let feature = Feature::ClassicIndicator;
         assert_eq!(feature.settings_key(), "labs.classic_indicator");

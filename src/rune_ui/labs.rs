@@ -708,23 +708,22 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::MeetingAudioSource, None));
         rows.push(row(Feature::StopAnyCallRecording, None));
         rows.push(row(Feature::MeetingApiStatus, None));
-        // macOS's menu bar, capsule, and Meetings pane offer the switch.
         if cfg!(target_os = "macos") {
+            // macOS's menu bar, capsule, and Meetings pane offer the switch.
             rows.push(row(Feature::MeetingMicrophoneMute, None));
             rows.push(row(Feature::MeetingRadar, None));
-        }
-        // macOS's status item shows the elapsed time beside the mark.
-        if cfg!(target_os = "macos") {
+            // macOS's status item shows the elapsed time beside the mark.
             rows.push(row(Feature::HideMeetingMenuBarTimer, None));
-        }
-        // macOS's status item lists them, from the meeting controller's own
-        // calendar read.
-        if cfg!(target_os = "macos") {
+            // macOS's status item lists them, from the meeting controller's
+            // own calendar read.
             rows.push(row(Feature::CalendarMenu, Some(&CLOCK)));
         }
         // Windows' UI Automation reader finds the Google Meet app's window.
         if caps.os == super::platform::Os::Windows && caps.meeting_speaker_names {
             rows.push(row(Feature::MeetAppSpeakerNames, None));
+        }
+        if caps.os == super::platform::Os::Macos && caps.meeting_speaker_names {
+            rows.push(row(Feature::ZoomSpeakerNames, None));
         }
         // Every OS's recorder reports through the same local API.
         rows.push(row(Feature::MeetingLifecycleEvents, None));

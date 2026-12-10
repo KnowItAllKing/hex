@@ -78,6 +78,7 @@ mod vocabulary_spellings;
 mod voice_isolation;
 mod voice_remote;
 mod window_refresh;
+mod zoom_app;
 
 pub(crate) use clock::{clock_time, twelve_hour_clock};
 
@@ -476,6 +477,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(cohere_v2::TRANSLATIONS)
         .chain(classic_indicator::TRANSLATIONS)
         .chain(meet_app::TRANSLATIONS)
+        .chain(zoom_app::TRANSLATIONS)
         .chain(bluetooth_warm::TRANSLATIONS)
         .chain(dictation_mic::TRANSLATIONS)
         .chain(backup_microphone::TRANSLATIONS)
