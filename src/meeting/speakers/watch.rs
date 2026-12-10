@@ -132,6 +132,9 @@ impl FloorTransitionTracker {
 /// Confirmed remote `Holder(A) -> Holder(B)` floor transition timestamps read
 /// from `speakers.ndjson` in `directory`, or empty when absent or unreadable.
 pub(in crate::meeting) fn floor_transitions(directory: &Path) -> Vec<u64> {
+    if floor_comes_from_captions(directory) {
+        return Vec::new();
+    }
     let Ok(saved) = evidence::read(directory) else {
         return Vec::new();
     };
@@ -140,6 +143,14 @@ pub(in crate::meeting) fn floor_transitions(directory: &Path) -> Vec<u64> {
     let mut out = Vec::new();
     tracker.observe(&saved, |switch_ms| out.push(switch_ms));
     out
+}
+
+/// Zoom's floor comes from captions that trail the audio by a second or more,
+/// too late to cut the transcript at.
+fn floor_comes_from_captions(directory: &Path) -> bool {
+    let zoom = crate::meeting::detection::MeetingSource::Zoom.label();
+    crate::meeting::read_manifest(directory)
+        .is_ok_and(|manifest| manifest.app.as_deref() == Some(zoom))
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -151,7 +162,7 @@ mod live {
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
 
-    use super::super::adapter::CallAppAdapter;
+    use super::super::adapter::{CallAppAdapter, for_recording};
     use super::super::evidence::{self, Evidence};
     use super::super::floor::POLL_MS;
     use super::super::model;
@@ -160,7 +171,8 @@ mod live {
     use super::super::registry::tile_predicate;
     #[cfg(target_os = "windows")]
     use super::super::registry::uia_anchor;
-    use super::super::registry::{CallApp, call_app_in};
+    use super::super::registry::{AppLabs, CallApp, call_app_in};
+    use super::super::zoom;
     use super::FloorTransitionTracker;
     use crate::accessibility::tree::{Budgets, Snapshot};
     #[cfg(target_os = "windows")]
@@ -257,7 +269,14 @@ mod live {
                 if matches!(app, CallApp::Site(_)) {
                     clock.reading = reading_the_meet_app;
                 }
+                if app == CallApp::Bundle(zoom::BUNDLE_ID) {
+                    clock.reading = reading_zoom;
+                }
+                let adapter = for_recording(adapter);
                 let _ = model::installed_or_kick_background();
+                #[cfg(target_os = "macos")]
+                let mut zoom_captions = (app == CallApp::Bundle(zoom::BUNDLE_ID))
+                    .then(super::super::caption_ocr::ZoomCaptions::default);
                 #[cfg(target_os = "macos")]
                 let (pace_ms, mut windows) = {
                     let tiles = tile_predicate(app);
@@ -278,13 +297,29 @@ mod live {
                     };
                     (POLL_MS, AppWindows::of_web_app(bundle_id, find, LOOK))
                 };
+                let snapshot = || {
+                    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+                    let mut snapshot = windows.snapshot();
+                    #[cfg(target_os = "macos")]
+                    if let Some(captions) = zoom_captions.as_mut() {
+                        captions.fill(&mut snapshot);
+                    }
+                    snapshot
+                };
+                // See `floor_comes_from_captions`.
+                let unshared = FloorTransitions::default();
+                let transitions = if app == CallApp::Bundle(zoom::BUNDLE_ID) {
+                    &unshared
+                } else {
+                    &transitions
+                };
                 read_every(
                     pace_ms,
                     &directory,
-                    adapter,
-                    || windows.snapshot(),
+                    &*adapter,
+                    snapshot,
                     &mut clock,
-                    &transitions,
+                    transitions,
                 );
             })
         }
@@ -333,8 +368,11 @@ mod live {
     /// Google Meet speaker names is on.
     pub(super) fn readable(bundle_id: &str) -> Option<Readable> {
         let bundle_id = crate::microphone_activity::canonical_bundle_id_for(bundle_id, None)?;
-        let meet_app = cfg!(target_os = "windows") && crate::labs::meet_app_speaker_names();
-        let (app, adapter) = call_app_in(bundle_id, meet_app)?;
+        let labs = AppLabs {
+            meet_app: cfg!(target_os = "windows") && crate::labs::meet_app_speaker_names(),
+            zoom: cfg!(target_os = "macos") && crate::labs::zoom_speaker_names(),
+        };
+        let (app, adapter) = call_app_in(bundle_id, labs)?;
         Some(Readable {
             bundle_id,
             app,
@@ -346,6 +384,10 @@ mod live {
     /// Google Meet app's own lab both on.
     fn reading_the_meet_app() -> bool {
         crate::app_settings::meeting_speaker_names() && crate::labs::meet_app_speaker_names()
+    }
+
+    fn reading_zoom() -> bool {
+        crate::app_settings::meeting_speaker_names() && crate::labs::zoom_speaker_names()
     }
 
     /// Waits for a call app Hex can read to hold the microphone. Nothing when

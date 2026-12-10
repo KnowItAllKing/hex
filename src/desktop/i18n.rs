@@ -102,6 +102,7 @@ mod voice_isolation;
 mod voice_remote;
 mod window_refresh;
 mod windows_proxy_sign_in;
+mod zoom_app;
 
 #[cfg(test)]
 pub(crate) use clock::set_test_hour_cycle;
@@ -407,6 +408,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         cohere_v2::TRANSLATIONS,
         classic_indicator::TRANSLATIONS,
         meet_app::TRANSLATIONS,
+        zoom_app::TRANSLATIONS,
         bluetooth_warm::TRANSLATIONS,
         dictation_mic::TRANSLATIONS,
         backup_microphone::TRANSLATIONS,
