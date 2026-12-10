@@ -191,14 +191,49 @@ fn a_caption_still_being_written_is_who_is_speaking() {
             None,
             alice.clone(),
             alice.clone(),
+            alice.clone(),
             alice,
-            None,
+            bob.clone(),
             bob.clone(),
             bob.clone(),
             bob,
-            None,
         ]
     );
+}
+
+#[test]
+fn a_caption_that_sits_still_holds_the_floor_until_someone_else_moves_or_the_pause_runs_out() {
+    let a1: &[(&str, &str)] = &[("Alice", "so")];
+    let a2: &[(&str, &str)] = &[("Alice", "so the plan")];
+    let b1: &[(&str, &str)] = &[("Alice", "so the plan"), ("Bob", "wait")];
+    let alice = Some(id("Alice"));
+    let still = vec![Some(a2); PAUSE_LOOKS as usize];
+    let mut looks = vec![Some(a1), Some(a2)];
+    looks.extend(still);
+    let mut expected = vec![None];
+    expected.extend(vec![alice.clone(); PAUSE_LOOKS as usize]);
+    expected.push(None);
+    assert_eq!(floors(&looks), expected);
+    assert_eq!(
+        floors(&[Some(a1), Some(a2), Some(a2), Some(a2), Some(b1)]),
+        [None, alice.clone(), alice.clone(), alice, Some(id("Bob"))]
+    );
+}
+
+#[test]
+fn a_misread_name_header_still_finds_its_tile() {
+    let names =
+        ["Alice Morgan", "Robert Hale", "Bo", "Al"].map(|name| SpeakerName::parse(name).unwrap());
+    let read = |text: &str| tile_read_as(text, &names).map(|name| name.as_str().to_owned());
+    assert_eq!(read("Alice Morgann").as_deref(), Some("Alice Morgan"));
+    assert_eq!(read("Alic\u{435} Morgan").as_deref(), Some("Alice Morgan"));
+    assert_eq!(read("ROBERT HALE").as_deref(), Some("Robert Hale"));
+    assert_eq!(read("Robert Hal").as_deref(), Some("Robert Hale"));
+    assert_eq!(read("Alicia Mason"), None);
+    assert_eq!(read("Bo").as_deref(), Some("Bo"));
+    assert_eq!(read("Bob"), None, "a short name is matched exactly");
+    let twins = ["Ann Smith", "Ann Smyth"].map(|name| SpeakerName::parse(name).unwrap());
+    assert_eq!(tile_read_as("Ann Smoth", &twins), None);
 }
 
 #[test]
@@ -465,6 +500,10 @@ fn the_caption_speaker_who_talks_with_the_microphone_loud_is_the_user() {
                 .iter()
                 .find(|person| person.name == SpeakerName::parse("Carol"));
             assert!(carol.is_some_and(|person| person.is_local), "{roster:?}");
+            assert!(
+                carol.is_some_and(|person| person.id == id("Carol")),
+                "the user keeps the id they were seen under before: {roster:?}"
+            );
         }
         other => panic!("{other:?}"),
     }
