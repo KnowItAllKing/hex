@@ -276,7 +276,7 @@ mod live {
                 let _ = model::installed_or_kick_background();
                 #[cfg(target_os = "macos")]
                 let mut zoom_captions = (app == CallApp::Bundle(zoom::BUNDLE_ID))
-                    .then(super::super::caption_ocr::ZoomCaptions::default);
+                    .then(|| super::super::caption_ocr::ZoomCaptions::for_meeting(&directory));
                 #[cfg(target_os = "macos")]
                 let (pace_ms, mut windows) = {
                     let tiles = tile_predicate(app);
