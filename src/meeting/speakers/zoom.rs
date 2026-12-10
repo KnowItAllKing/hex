@@ -44,9 +44,12 @@ pub(super) const CAPTION_LABEL: &str = "caption";
 const READ_FROM_IMAGE: &str = "hex-caption-image";
 
 /// Zoom never marks the user's own tile, so the user is the caption speaker
-/// whose turns come with the microphone loud: within the last
-/// [`VOICE_LOOKS`] looks (captions trail the voice), for [`USER_SHARE`] of
-/// at least [`USER_LOOKS`] looks, clear of anyone else by [`USER_MARGIN`].
+/// whose turns come with the microphone loud and louder than Zoom's audio
+/// over the last [`VOICE_LOOKS`] looks (captions trail the voice), for
+/// [`USER_SHARE`] of at least [`USER_LOOKS`] looks, clear of anyone else by
+/// [`USER_MARGIN`]. A microphone that hears the room or the speakers stays
+/// under Zoom's own audio. The guess is dropped once its share falls below
+/// `USER_SHARE - USER_MARGIN`.
 const VOICE_LOOKS: usize = 5;
 const USER_LOOKS: u32 = 8;
 const USER_SHARE: f32 = 0.8;
@@ -64,14 +67,14 @@ impl CallAppAdapter for Zoom {
     fn fresh(&self) -> Option<Box<dyn CallAppAdapter + Send>> {
         Some(Box::new(Recording {
             captions: Mutex::default(),
-            voice: microphone_has_voice,
+            levels: microphone_and_zoom_levels,
         }))
     }
 }
 
 struct Recording {
     captions: Mutex<Captions>,
-    voice: fn() -> bool,
+    levels: fn() -> [f32; 2],
 }
 
 impl CallAppAdapter for Recording {
@@ -80,13 +83,12 @@ impl CallAppAdapter for Recording {
             .captions
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        observe(snapshot, Some((&mut captions, (self.voice)())))
+        observe(snapshot, Some((&mut captions, (self.levels)())))
     }
 }
 
-fn microphone_has_voice() -> bool {
-    let [microphone, _] = crate::meeting::track_activity();
-    !microphone.stale && microphone.rms >= VOICE_RMS
+fn microphone_and_zoom_levels() -> [f32; 2] {
+    crate::meeting::track_activity().map(|track| if track.stale { 0.0 } else { track.rms })
 }
 
 #[derive(Default)]
@@ -94,7 +96,7 @@ pub(super) struct Captions {
     look: u64,
     last: Option<HashMap<u64, usize>>,
     changed_at: HashMap<AppParticipantId, u64>,
-    voices: VecDeque<bool>,
+    levels: VecDeque<[f32; 2]>,
     heard: HashMap<SpeakerName, (u32, u32)>,
     user: Option<SpeakerName>,
 }
@@ -136,15 +138,15 @@ impl Captions {
         self.changed_at.clear();
     }
 
-    fn learn_user(&mut self, speaking: &[SpeakerName], voice: bool) {
-        self.voices.push_back(voice);
-        if self.voices.len() > VOICE_LOOKS {
-            self.voices.pop_front();
+    fn learn_user(&mut self, speaking: &[SpeakerName], levels: [f32; 2]) {
+        self.levels.push_back(levels);
+        if self.levels.len() > VOICE_LOOKS {
+            self.levels.pop_front();
         }
-        if self.user.is_some() {
-            return;
-        }
-        let voiced = self.voices.contains(&true);
+        let mean = |track: usize| {
+            self.levels.iter().map(|look| look[track]).sum::<f32>() / self.levels.len() as f32
+        };
+        let voiced = mean(0) >= VOICE_RMS && mean(0) > mean(1);
         for name in speaking {
             let (looks, with_voice) = self.heard.entry(name.clone()).or_default();
             *looks += 1;
@@ -156,6 +158,16 @@ impl Captions {
             .filter(|(_, (looks, _))| *looks >= USER_LOOKS)
             .map(|(name, (looks, with_voice))| (name, *with_voice as f32 / *looks as f32))
             .collect();
+        if let Some(user) = &self.user {
+            if judged
+                .iter()
+                .any(|(name, share)| *name == user && *share < USER_SHARE - USER_MARGIN)
+            {
+                self.user = None;
+                tracing::info!("dropped the Zoom caption speaker taken for the user");
+            }
+            return;
+        }
         judged.sort_by(|a, b| b.1.total_cmp(&a.1));
         if let [(best, share), rest @ ..] = judged.as_slice()
             && *share >= USER_SHARE
@@ -167,7 +179,7 @@ impl Captions {
     }
 }
 
-fn observe(snapshot: &Snapshot, captions: Option<(&mut Captions, bool)>) -> Observation {
+fn observe(snapshot: &Snapshot, captions: Option<(&mut Captions, [f32; 2])>) -> Observation {
     let tiles: Vec<(SpeakerName, bool)> = snapshot.windows.iter().flat_map(tiles).collect();
     let mut tables = snapshot.windows.iter().flat_map(caption_tables);
     let table = tables.next();
@@ -226,14 +238,14 @@ fn observe(snapshot: &Snapshot, captions: Option<(&mut Captions, bool)>) -> Obse
         .collect();
 
     let speaking = match captions {
-        Some((captions, voice)) if table.is_some() => {
+        Some((captions, levels)) if table.is_some() => {
             let speaking = captions.speaking(&rows);
             if local_name.is_none() {
                 let names: Vec<SpeakerName> = speaking
                     .iter()
                     .filter_map(|id| roster.iter().find(|person| &person.id == id)?.name.clone())
                     .collect();
-                captions.learn_user(&names, voice);
+                captions.learn_user(&names, levels);
             }
             speaking
         }
