@@ -1,7 +1,8 @@
 //! Zoom on macOS (Labs › Zoom speaker names). Gallery tiles (`AXTabGroup`,
 //! labelled `<name>, <audio>, Video on|off`) give the roster. Captions stay on
 //! screen after someone stops, so the floor is whoever's caption changed in
-//! the last [`HOLD_LOOKS`] looks. Captions are kept only as hashes.
+//! the last [`HOLD_LOOKS`] looks, or, while no caption moves, whoever's
+//! moved last for up to [`PAUSE_LOOKS`]. Captions are kept only as hashes.
 //!
 //! Zoom versions that leave the caption window empty to Accessibility get
 //! it read as an image ([`with_caption_text`]): a line that is a tile's name
@@ -23,6 +24,9 @@ pub const ADAPTER: Zoom = Zoom;
 
 /// Zoom writes captions a few words at a time; one quiet look is a pause.
 const HOLD_LOOKS: u64 = 2;
+
+/// Zoom's captions can sit still for 2 s inside steady speech.
+const PAUSE_LOOKS: u64 = 5;
 
 /// Zoom shows a caption's first words about 1.7 s after they are spoken
 /// (measured against Hex's own lines on a live call), where the speaking
@@ -115,10 +119,12 @@ impl Captions {
         self.last = Some(now);
         let look = self.look;
         self.changed_at
-            .retain(|_, at| look.saturating_sub(*at) < HOLD_LOOKS);
+            .retain(|_, at| look.saturating_sub(*at) < PAUSE_LOOKS);
+        let newest = self.changed_at.values().max().copied();
+        let held = |at: &u64| look.saturating_sub(*at) < HOLD_LOOKS || Some(*at) == newest;
         let mut speaking: Vec<AppParticipantId> = Vec::new();
         for (id, _) in rows {
-            if self.changed_at.contains_key(id) && !speaking.contains(id) {
+            if self.changed_at.get(id).is_some_and(held) && !speaking.contains(id) {
                 speaking.push(id.clone());
             }
         }
@@ -185,9 +191,10 @@ fn observe(snapshot: &Snapshot, captions: Option<(&mut Captions, bool)>) -> Obse
         .and_then(|(captions, _)| captions.user.clone());
     let mut roster: Vec<ObservedParticipant> = Vec::new();
     let mut add = |name: SpeakerName, is_local: bool| -> Option<AppParticipantId> {
-        let is_local =
-            is_local || local_name.as_ref() == Some(&name) || user.as_ref() == Some(&name);
-        let id = AppParticipantId::parse(if is_local { OWN_ID } else { name.as_str() })?;
+        let learned = user.as_ref() == Some(&name);
+        let marked = is_local || local_name.as_ref() == Some(&name);
+        let is_local = marked || learned;
+        let id = AppParticipantId::parse(if marked { OWN_ID } else { name.as_str() })?;
         if !roster.iter().any(|known| known.id == id) {
             roster.push(ObservedParticipant {
                 id: id.clone(),
@@ -275,10 +282,7 @@ fn image_rows<'a>(
     let mut rows: Vec<((SpeakerName, bool), Vec<&'a str>)> = Vec::new();
     for text in texts(table) {
         let header = shown(text).and_then(|(read, is_local)| {
-            let tile = tile_names
-                .iter()
-                .find(|name| name.as_str().eq_ignore_ascii_case(read.as_str()))?;
-            Some((tile.clone(), is_local))
+            Some((tile_read_as(read.as_str(), tile_names)?.clone(), is_local))
         });
         match (header, rows.last_mut()) {
             (Some(speaker), _) => rows.push((speaker, Vec::new())),
@@ -289,6 +293,56 @@ fn image_rows<'a>(
     rows.retain(|(_, said)| !said.is_empty());
     let newest = rows.len().saturating_sub(2);
     rows.split_off(newest)
+}
+
+/// The tile a header read from an image names. Text recognition misreads
+/// some name headers by a letter (a doubled `l`, a Cyrillic `а`), so a
+/// name of six or more letters also matches within one edit in six, when no
+/// other tile is as close.
+fn tile_read_as<'a>(read: &str, tile_names: &'a [SpeakerName]) -> Option<&'a SpeakerName> {
+    let read = folded(read);
+    let mut best: Option<(usize, &SpeakerName)> = None;
+    let mut tied = false;
+    for name in tile_names {
+        let name_folded = folded(name.as_str());
+        let allowed = if name_folded.chars().count() >= 6 {
+            name_folded.chars().count() / 6
+        } else {
+            0
+        };
+        let distance = crate::dictation::short_terms::edit_distance(&read, &name_folded);
+        if distance > allowed {
+            continue;
+        }
+        match best {
+            Some((closest, _)) if distance > closest => {}
+            Some((closest, _)) if distance == closest => tied = true,
+            _ => {
+                best = Some((distance, name));
+                tied = false;
+            }
+        }
+    }
+    best.filter(|_| !tied).map(|(_, name)| name)
+}
+
+fn folded(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|letter| match letter {
+            'а' => 'a',
+            'е' => 'e',
+            'о' => 'o',
+            'р' => 'p',
+            'с' => 'c',
+            'у' => 'y',
+            'х' => 'x',
+            'і' => 'i',
+            'ј' => 'j',
+            'к' => 'k',
+            other => other,
+        })
+        .collect()
 }
 
 /// Whether `snapshot` holds Zoom's caption window with nothing readable in
