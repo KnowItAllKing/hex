@@ -33,6 +33,7 @@ fn clock(first_audio_us: u64) -> (Sender<()>, Clock, Arc<AtomicU64>) {
         first_audio: first_audio.clone(),
         stopped,
         reading: || true,
+        late_ms: 0,
     };
     (stop, clock, first_audio)
 }

@@ -24,6 +24,11 @@ pub const ADAPTER: Zoom = Zoom;
 /// Zoom writes captions a few words at a time; one quiet look is a pause.
 const HOLD_LOOKS: u64 = 2;
 
+/// Zoom shows a caption's first words about 1.7 s after they are spoken
+/// (measured against Hex's own lines on a live call), where the speaking
+/// marks naming assumes come on in about 0.5 s.
+pub(super) const CAPTIONS_LATE_MS: u64 = 1_200;
+
 const ROLES: [&str; 5] = ["me", "host", "co-host", "cohost", "guest"];
 
 const OWN_ID: &str = "\u{0}self";
