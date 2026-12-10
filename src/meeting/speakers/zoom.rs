@@ -5,7 +5,9 @@
 //! for up to [`PAUSE_LOOKS`]. An older caption counts only when it gains
 //! words (Zoom adds to it when two people talk over each other): scrolling
 //! cuts its top off and a new read can spell it differently. Captions are
-//! kept only as hashes and word counts.
+//! kept only as hashes and word counts. The tile Zoom last moved to the end
+//! ([`TileOrder`]) settles two captions moving at once, starts a turn before
+//! its caption shows, and is the floor when there are no captions.
 //!
 //! Zoom versions that leave the caption window empty to Accessibility get
 //! it read as an image ([`with_caption_text`]): a line that is a tile's name
@@ -104,8 +106,51 @@ fn tile_named_for<'a>(account: &str, tile_names: &'a [SpeakerName]) -> Option<&'
     named.next().is_none().then_some(user)
 }
 
+/// Zoom moves whoever starts talking to the end of its tiles' Accessibility
+/// order, in gallery view too, where nothing moves on screen; speaker view
+/// renames its one tile. That comes about 1 s after they start, before
+/// their caption, so it counts from a look later, to line up with
+/// [`CAPTIONS_LATE_MS`].
+const TILE_LATE_LOOKS: u64 = 1;
+
+#[derive(Default)]
+struct TileOrder {
+    look: u64,
+    order: Option<Vec<SpeakerName>>,
+    moved: Option<(SpeakerName, u64)>,
+}
+
+impl TileOrder {
+    /// Who last moved to the end and how many looks ago that counts from.
+    /// Only one tile moving to the end among the same names counts: people
+    /// joining, leaving, or a page of the gallery changing do not.
+    fn speaker(&mut self, order: Vec<SpeakerName>) -> Option<(&SpeakerName, u64)> {
+        self.look += 1;
+        if let Some(before) = &self.order
+            && let Some(mover) = moved_to_the_end(before, &order)
+        {
+            self.moved = Some((mover.clone(), self.look + TILE_LATE_LOOKS));
+        }
+        self.order = Some(order);
+        let (name, from) = self.moved.as_ref()?;
+        Some((name, self.look.checked_sub(*from)?))
+    }
+}
+
+fn moved_to_the_end<'a>(before: &[SpeakerName], now: &'a [SpeakerName]) -> Option<&'a SpeakerName> {
+    let (mover, rest) = now.split_last()?;
+    if before.len() != now.len() || before.last() == Some(mover) {
+        return None;
+    }
+    let mut others = before.iter().filter(|name| *name != mover);
+    let same_others =
+        rest.iter().all(|name| others.next() == Some(name)) && others.next().is_none();
+    (same_others && before.contains(mover) || before.len() == 1).then_some(mover)
+}
+
 #[derive(Default)]
 pub(super) struct Captions {
+    tiles: TileOrder,
     look: u64,
     last: Option<HashMap<u64, usize>>,
     last_words: Vec<(AppParticipantId, usize)>,
@@ -222,11 +267,24 @@ fn observe(snapshot: &Snapshot, captions: Option<(&mut Captions, Option<&str>)>)
         })
         .collect();
 
+    let mut tile_speaker = None;
     let speaking = match captions {
-        Some((captions, _)) if table.is_some() => captions.speaking(&rows),
         Some((captions, _)) => {
-            captions.forget();
-            Vec::new()
+            tile_speaker = captions
+                .tiles
+                .speaker(tile_names.clone())
+                .and_then(|(name, age)| {
+                    let person = roster
+                        .iter()
+                        .find(|person| person.name.as_ref() == Some(name))?;
+                    (!person.is_local).then(|| (person.id.clone(), age))
+                });
+            if table.is_some() {
+                captions.speaking(&rows)
+            } else {
+                captions.forget();
+                Vec::new()
+            }
         }
         None => Vec::new(),
     };
@@ -237,9 +295,11 @@ fn observe(snapshot: &Snapshot, captions: Option<(&mut Captions, Option<&str>)>)
     };
     let local_speaking = speaking.iter().any(is_local);
     let remote: Vec<&AppParticipantId> = speaking.iter().filter(|id| !is_local(id)).collect();
-    let floor = match remote.as_slice() {
-        [only] => Some((*only).clone()),
-        [] if local_speaking => speaking.iter().find(|id| is_local(id)).cloned(),
+    let floor = match (remote.as_slice(), tile_speaker) {
+        ([only], _) => Some((*only).clone()),
+        ([], _) if local_speaking => speaking.iter().find(|id| is_local(id)).cloned(),
+        ([], Some((id, age))) if table.is_none() || age < PAUSE_LOOKS => Some(id),
+        (several, Some((id, _))) if several.contains(&&id) => Some(id),
         _ => None,
     };
     Observation::Active {
