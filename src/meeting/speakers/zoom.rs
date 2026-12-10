@@ -1,15 +1,18 @@
 //! Zoom on macOS (Labs › Zoom speaker names). Gallery tiles (`AXTabGroup`,
 //! labelled `<name>, <audio>, Video on|off`) give the roster. Captions stay on
-//! screen after someone stops, so the floor is whoever's caption changed in
-//! the last [`HOLD_LOOKS`] looks, or, while no caption moves, whoever's
-//! moved last for up to [`PAUSE_LOOKS`]. Captions are kept only as hashes.
+//! screen after someone stops, so the floor is whoever's caption at the
+//! bottom changed in the last [`HOLD_LOOKS`] looks, or, while it sits still,
+//! for up to [`PAUSE_LOOKS`]. An older caption counts only when it gains
+//! words (Zoom adds to it when two people talk over each other): scrolling
+//! cuts its top off and a new read can spell it differently. Captions are
+//! kept only as hashes and word counts.
 //!
 //! Zoom versions that leave the caption window empty to Accessibility get
 //! it read as an image ([`with_caption_text`]): a line that is a tile's name
 //! starts that person's caption.
 
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::Mutex;
 
@@ -43,20 +46,6 @@ pub(super) const CAPTION_LABEL: &str = "caption";
 /// Marks a caption table Hex filled from an image of the window.
 const READ_FROM_IMAGE: &str = "hex-caption-image";
 
-/// Zoom never marks the user's own tile, so the user is the caption speaker
-/// whose turns come with the microphone loud and louder than Zoom's audio
-/// over the last [`VOICE_LOOKS`] looks (captions trail the voice), for
-/// [`USER_SHARE`] of at least [`USER_LOOKS`] looks, clear of anyone else by
-/// [`USER_MARGIN`]. A microphone that hears the room or the speakers stays
-/// under Zoom's own audio. The guess is dropped once its share falls below
-/// `USER_SHARE - USER_MARGIN`.
-const VOICE_LOOKS: usize = 5;
-const USER_LOOKS: u32 = 8;
-const USER_SHARE: f32 = 0.8;
-const USER_MARGIN: f32 = 0.3;
-/// About -40 dBFS: quieter than speech into a close microphone.
-const VOICE_RMS: f32 = 0.01;
-
 pub struct Zoom;
 
 impl CallAppAdapter for Zoom {
@@ -67,14 +56,14 @@ impl CallAppAdapter for Zoom {
     fn fresh(&self) -> Option<Box<dyn CallAppAdapter + Send>> {
         Some(Box::new(Recording {
             captions: Mutex::default(),
-            levels: microphone_and_zoom_levels,
+            account: account_name,
         }))
     }
 }
 
 struct Recording {
     captions: Mutex<Captions>,
-    levels: fn() -> [f32; 2],
+    account: fn() -> Option<String>,
 }
 
 impl CallAppAdapter for Recording {
@@ -83,49 +72,82 @@ impl CallAppAdapter for Recording {
             .captions
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        observe(snapshot, Some((&mut captions, (self.levels)())))
+        let account = (self.account)();
+        observe(snapshot, Some((&mut captions, account.as_deref())))
     }
 }
 
-fn microphone_and_zoom_levels() -> [f32; 2] {
-    crate::meeting::track_activity().map(|track| if track.stale { 0.0 } else { track.rms })
+#[cfg(target_os = "macos")]
+fn account_name() -> Option<String> {
+    Some(objc2_foundation::NSFullUserName().to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn account_name() -> Option<String> {
+    None
+}
+
+/// Zoom never marks the user's own tile, so the user is the one tile named
+/// after this Mac's account, by full name or, for a one-word account name,
+/// by first name.
+fn tile_named_for<'a>(account: &str, tile_names: &'a [SpeakerName]) -> Option<&'a SpeakerName> {
+    let account = folded(account.trim());
+    if account.is_empty() {
+        return None;
+    }
+    let one_word = !account.contains(char::is_whitespace);
+    let mut named = tile_names.iter().filter(|name| {
+        let name = folded(name.as_str());
+        name == account || (one_word && name.split_whitespace().next() == Some(account.as_str()))
+    });
+    let user = named.next()?;
+    named.next().is_none().then_some(user)
 }
 
 #[derive(Default)]
 pub(super) struct Captions {
     look: u64,
     last: Option<HashMap<u64, usize>>,
+    last_words: Vec<(AppParticipantId, usize)>,
     changed_at: HashMap<AppParticipantId, u64>,
-    levels: VecDeque<[f32; 2]>,
-    heard: HashMap<SpeakerName, (u32, u32)>,
-    user: Option<SpeakerName>,
 }
 
 impl Captions {
-    fn speaking(&mut self, rows: &[(AppParticipantId, u64)]) -> Vec<AppParticipantId> {
+    fn speaking(&mut self, rows: &[(AppParticipantId, u64, usize)]) -> Vec<AppParticipantId> {
         self.look += 1;
         let mut now: HashMap<u64, usize> = HashMap::new();
-        for (_, hash) in rows {
+        for (_, hash, _) in rows {
             *now.entry(*hash).or_default() += 1;
         }
         if let Some(last) = &self.last {
             let mut counted: HashMap<u64, usize> = HashMap::new();
-            for (id, hash) in rows {
+            for (index, (id, hash, words)) in rows.iter().enumerate() {
                 let seen = counted.entry(*hash).or_default();
                 *seen += 1;
-                if *seen > last.get(hash).copied().unwrap_or(0) {
+                let grew = || {
+                    self.last_words
+                        .iter()
+                        .any(|(before, had)| before == id && had < words)
+                };
+                if *seen > last.get(hash).copied().unwrap_or(0)
+                    && (index + 1 == rows.len() || grew())
+                {
                     self.changed_at.insert(id.clone(), self.look);
                 }
             }
         }
         self.last = Some(now);
+        self.last_words = rows
+            .iter()
+            .map(|(id, _, words)| (id.clone(), *words))
+            .collect();
         let look = self.look;
         self.changed_at
             .retain(|_, at| look.saturating_sub(*at) < PAUSE_LOOKS);
         let newest = self.changed_at.values().max().copied();
         let held = |at: &u64| look.saturating_sub(*at) < HOLD_LOOKS || Some(*at) == newest;
         let mut speaking: Vec<AppParticipantId> = Vec::new();
-        for (id, _) in rows {
+        for (id, _, _) in rows {
             if self.changed_at.get(id).is_some_and(held) && !speaking.contains(id) {
                 speaking.push(id.clone());
             }
@@ -135,51 +157,12 @@ impl Captions {
 
     fn forget(&mut self) {
         self.last = None;
+        self.last_words.clear();
         self.changed_at.clear();
-    }
-
-    fn learn_user(&mut self, speaking: &[SpeakerName], levels: [f32; 2]) {
-        self.levels.push_back(levels);
-        if self.levels.len() > VOICE_LOOKS {
-            self.levels.pop_front();
-        }
-        let mean = |track: usize| {
-            self.levels.iter().map(|look| look[track]).sum::<f32>() / self.levels.len() as f32
-        };
-        let voiced = mean(0) >= VOICE_RMS && mean(0) > mean(1);
-        for name in speaking {
-            let (looks, with_voice) = self.heard.entry(name.clone()).or_default();
-            *looks += 1;
-            *with_voice += u32::from(voiced);
-        }
-        let mut judged: Vec<(&SpeakerName, f32)> = self
-            .heard
-            .iter()
-            .filter(|(_, (looks, _))| *looks >= USER_LOOKS)
-            .map(|(name, (looks, with_voice))| (name, *with_voice as f32 / *looks as f32))
-            .collect();
-        if let Some(user) = &self.user {
-            if judged
-                .iter()
-                .any(|(name, share)| *name == user && *share < USER_SHARE - USER_MARGIN)
-            {
-                self.user = None;
-                tracing::info!("dropped the Zoom caption speaker taken for the user");
-            }
-            return;
-        }
-        judged.sort_by(|a, b| b.1.total_cmp(&a.1));
-        if let [(best, share), rest @ ..] = judged.as_slice()
-            && *share >= USER_SHARE
-            && rest.iter().all(|(_, other)| *other <= share - USER_MARGIN)
-        {
-            self.user = Some((*best).clone());
-            tracing::info!("worked out which Zoom caption speaker is the user");
-        }
     }
 }
 
-fn observe(snapshot: &Snapshot, captions: Option<(&mut Captions, [f32; 2])>) -> Observation {
+fn observe(snapshot: &Snapshot, captions: Option<(&mut Captions, Option<&str>)>) -> Observation {
     let tiles: Vec<(SpeakerName, bool)> = snapshot.windows.iter().flat_map(tiles).collect();
     let mut tables = snapshot.windows.iter().flat_map(caption_tables);
     let table = tables.next();
@@ -198,9 +181,10 @@ fn observe(snapshot: &Snapshot, captions: Option<(&mut Captions, [f32; 2])>) -> 
         .find(|(_, is_local)| *is_local)
         .map(|(name, _)| name.clone());
     let tile_names: Vec<SpeakerName> = tiles.iter().map(|(name, _)| name.clone()).collect();
-    let user = captions
-        .as_ref()
-        .and_then(|(captions, _)| captions.user.clone());
+    let user = match (&local_name, &captions) {
+        (None, Some((_, Some(account)))) => tile_named_for(account, &tile_names).cloned(),
+        _ => None,
+    };
     let mut roster: Vec<ObservedParticipant> = Vec::new();
     let mut add = |name: SpeakerName, is_local: bool| -> Option<AppParticipantId> {
         let learned = user.as_ref() == Some(&name);
@@ -229,26 +213,17 @@ fn observe(snapshot: &Snapshot, captions: Option<(&mut Captions, [f32; 2])>) -> 
             .collect(),
         None => Vec::new(),
     };
-    let rows: Vec<(AppParticipantId, u64)> = shown_captions
+    let rows: Vec<(AppParticipantId, u64, usize)> = shown_captions
         .into_iter()
         .filter_map(|((name, is_local), said)| {
             let hash = caption_hash(name.as_str(), &said);
-            Some((add(name, is_local)?, hash))
+            let words = said.iter().flat_map(|text| text.split_whitespace()).count();
+            Some((add(name, is_local)?, hash, words))
         })
         .collect();
 
     let speaking = match captions {
-        Some((captions, levels)) if table.is_some() => {
-            let speaking = captions.speaking(&rows);
-            if local_name.is_none() {
-                let names: Vec<SpeakerName> = speaking
-                    .iter()
-                    .filter_map(|id| roster.iter().find(|person| &person.id == id)?.name.clone())
-                    .collect();
-                captions.learn_user(&names, levels);
-            }
-            speaking
-        }
+        Some((captions, _)) if table.is_some() => captions.speaking(&rows),
         Some((captions, _)) => {
             captions.forget();
             Vec::new()
