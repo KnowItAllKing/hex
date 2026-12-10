@@ -113,6 +113,11 @@ pub fn meet_app_speaker_names() -> bool {
     feature_on(Feature::MeetAppSpeakerNames)
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn zoom_speaker_names() -> bool {
+    feature_on(Feature::ZoomSpeakerNames)
+}
+
 /// Labs › Hide meeting timer in menu bar: while a meeting records on macOS,
 /// omit the elapsed-time text beside Hex's recording icon in the menu bar
 /// (read on each status-item refresh, so toggling takes effect at once).

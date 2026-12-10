@@ -18,9 +18,10 @@
 //! [`VoiceCluster`] and asks [`Labels`].
 //!
 //! Speakers come from two places: what a call app showed while the meeting
-//! recorded (`meetings.speaker_names` on macOS and Windows), and pure-audio
-//! voice clustering on `<meeting>/system.wav` (`Labs › Speaker diarization`
-//! on macOS, Windows, and Linux) when no call-app adapter already named them.
+//! recorded (`meetings.speaker_names` on macOS and Windows, with Zoom on
+//! macOS behind a lab of its own), and pure-audio voice clustering on
+//! `<meeting>/system.wav` (`Labs › Speaker diarization` on macOS, Windows,
+//! and Linux) when no call-app adapter already named them.
 
 use std::fmt;
 use std::num::NonZeroU32;
@@ -40,6 +41,8 @@ use super::{MeetingManifest, MeetingSource, TranscriptEntry};
 mod adapter;
 mod calibrate;
 mod campplus;
+#[cfg(target_os = "macos")]
+mod caption_ocr;
 pub(super) mod diarize;
 mod evidence;
 mod fbank;
@@ -61,6 +64,8 @@ mod resolve;
 mod slack;
 mod voiceprints;
 mod watch;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod zoom;
 
 pub(super) use naming::{
     LiveNames, LiveTable, kick_diarization_model_if_enabled, name_transcript_timed,

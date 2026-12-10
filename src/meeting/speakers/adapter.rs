@@ -111,6 +111,23 @@ pub trait CallAppAdapter: Sync {
     /// What the app's windows show. Asked only through
     /// [`Observation::of`]: of a snapshot read whole, with a window in it.
     fn observe(&self, snapshot: &Snapshot) -> Observation;
+
+    /// Per-recording state for apps that compare looks (Zoom's captions).
+    fn fresh(&self) -> Option<Box<dyn CallAppAdapter + Send>> {
+        None
+    }
+}
+
+pub fn for_recording(adapter: &'static dyn CallAppAdapter) -> Box<dyn CallAppAdapter + Send> {
+    adapter.fresh().unwrap_or_else(|| Box::new(Shared(adapter)))
+}
+
+struct Shared(&'static dyn CallAppAdapter);
+
+impl CallAppAdapter for Shared {
+    fn observe(&self, snapshot: &Snapshot) -> Observation {
+        self.0.observe(snapshot)
+    }
 }
 
 /// An adapter is most often just a function.

@@ -3,12 +3,12 @@
 //! A call is known the way meeting detection knows it: a desktop app by its
 //! canonical bundle id, a call on a web page by the page's host. Reading
 //! another app is one line in [`ADAPTERS`]. Each app's adapter is written
-//! against a live read of that app's own windows: Slack's desktop app, and
-//! on Windows the installed Google Meet app (Labs › Google Meet speaker
-//! names).
+//! against a live read of that app's own windows: Slack's desktop app, on
+//! Windows the installed Google Meet app (Labs › Google Meet speaker
+//! names), and on macOS Zoom's desktop app (Labs › Zoom speaker names).
 
 use super::adapter::CallAppAdapter;
-use super::{meet, slack};
+use super::{meet, slack, zoom};
 
 /// A call app, by the key meeting detection gives its calls.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,6 +25,7 @@ pub enum CallApp<'a> {
 const ADAPTERS: &[(CallApp<'static>, &dyn CallAppAdapter)] = &[
     (CallApp::Bundle(slack::BUNDLE_ID), &slack::ADAPTER),
     (CallApp::Site(meet::SITE), &meet::ADAPTER),
+    (CallApp::Bundle(zoom::BUNDLE_ID), &zoom::ADAPTER),
 ];
 
 /// The adapter that reads `app`, when Hex can read it at all.
@@ -40,19 +41,28 @@ const CHROMIUM_BROWSERS: &[&str] = &[
     "com.brave.Browser",
 ];
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct AppLabs {
+    pub meet_app: bool,
+    pub zoom: bool,
+}
+
 /// The call app Hex reads while the app with canonical id `bundle_id` holds
 /// the microphone, and its adapter: the app itself when Hex can read it, or
-/// else, for a Chromium browser while `meet_app` is on, the Google Meet app it may
-/// have installed. Nothing when neither can be read.
+/// else, for a Chromium browser while the Google Meet app's lab is on, the
+/// Google Meet app it may have installed. Nothing when neither can be read.
 pub fn call_app_in(
     bundle_id: &'static str,
-    meet_app: bool,
+    labs: AppLabs,
 ) -> Option<(CallApp<'static>, &'static dyn CallAppAdapter)> {
     let own = CallApp::Bundle(bundle_id);
+    if bundle_id == zoom::BUNDLE_ID && !labs.zoom {
+        return None;
+    }
     if let Some(adapter) = adapter_for(own) {
         return Some((own, adapter));
     }
-    if !meet_app || !CHROMIUM_BROWSERS.contains(&bundle_id) {
+    if !labs.meet_app || !CHROMIUM_BROWSERS.contains(&bundle_id) {
         return None;
     }
     let installed = CallApp::Site(meet::SITE);
@@ -152,26 +162,53 @@ mod tests {
         assert!(adapter_for(CallApp::Site("no-such-call-app.invalid")).is_none());
     }
 
+    const MEET_APP: AppLabs = AppLabs {
+        meet_app: true,
+        zoom: false,
+    };
+    const ZOOM: AppLabs = AppLabs {
+        meet_app: false,
+        zoom: true,
+    };
+    const EVERY: AppLabs = AppLabs {
+        meet_app: true,
+        zoom: true,
+    };
+
     #[test]
     fn a_browser_is_read_as_the_meet_app_only_while_its_lab_is_on() {
         let slack = CallApp::Bundle(slack::BUNDLE_ID);
-        for meet_app in [false, true] {
-            let (app, _) = call_app_in(slack::BUNDLE_ID, meet_app).unwrap();
-            assert_eq!(app, slack, "{meet_app}");
+        for labs in [AppLabs::default(), MEET_APP, ZOOM, EVERY] {
+            let (app, _) = call_app_in(slack::BUNDLE_ID, labs).unwrap();
+            assert_eq!(app, slack, "{labs:?}");
         }
         for &browser in CHROMIUM_BROWSERS {
-            assert!(call_app_in(browser, false).is_none(), "{browser}");
-            let (app, _) = call_app_in(browser, true).unwrap();
+            assert!(
+                call_app_in(browser, AppLabs::default()).is_none(),
+                "{browser}"
+            );
+            assert!(call_app_in(browser, ZOOM).is_none(), "{browser}");
+            let (app, _) = call_app_in(browser, MEET_APP).unwrap();
             assert_eq!(app, CallApp::Site(meet::SITE), "{browser}");
         }
         for other in [
-            "us.zoom.xos",
             "org.mozilla.firefox",
             "com.apple.Safari",
             "invalid.hex.no-such-call-app",
             "",
         ] {
-            assert!(call_app_in(other, true).is_none(), "{other}");
+            assert!(call_app_in(other, EVERY).is_none(), "{other}");
+        }
+    }
+
+    #[test]
+    fn zoom_is_read_only_while_its_lab_is_on() {
+        for labs in [AppLabs::default(), MEET_APP] {
+            assert!(call_app_in(zoom::BUNDLE_ID, labs).is_none(), "{labs:?}");
+        }
+        for labs in [ZOOM, EVERY] {
+            let (app, _) = call_app_in(zoom::BUNDLE_ID, labs).unwrap();
+            assert_eq!(app, CallApp::Bundle(zoom::BUNDLE_ID), "{labs:?}");
         }
     }
 
