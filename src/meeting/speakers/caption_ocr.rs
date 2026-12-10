@@ -1,9 +1,15 @@
 //! The text in a call app's caption window, read as an image (macOS; Labs ›
-//! Zoom speaker names). The Swift bridge finds the window by its
-//! Accessibility label, captures it alone, and reads it with Vision. It never
-//! prompts for screen recording: without the grant there is no text.
+//! Zoom speaker names). The Swift bridge finds the window by its title,
+//! captures it alone, and reads it with Vision. It never prompts for screen
+//! recording: without the grant there is no text.
+//!
+//! With `HEX_ZOOM_CAPTION_LOG=1`, each new read is also saved to
+//! `zoom-captions.ndjson` in the meeting's folder (owner-only), for
+//! `scripts/zoom-eval.py` to check the names against.
 
 use std::ffi::{CStr, CString, c_char};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -80,9 +86,27 @@ pub(super) struct ZoomCaptions {
     ask: Option<SyncSender<()>>,
     latest: Arc<Mutex<Read>>,
     logged: Option<Result<(), Unread>>,
+    log: Option<CaptionLog>,
+}
+
+struct CaptionLog {
+    path: PathBuf,
+    last: Vec<String>,
 }
 
 impl ZoomCaptions {
+    pub(super) fn for_meeting(directory: &Path) -> Self {
+        let log =
+            (std::env::var("HEX_ZOOM_CAPTION_LOG").as_deref() == Ok("1")).then(|| CaptionLog {
+                path: directory.join("zoom-captions.ndjson"),
+                last: Vec::new(),
+            });
+        Self {
+            log,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn fill(&mut self, snapshot: &mut Snapshot) {
         if !snapshot.cut_short.is_empty() || !zoom::caption_window_is_empty(snapshot) {
             return;
@@ -106,6 +130,9 @@ impl ZoomCaptions {
             self.logged = Some(outcome);
         }
         if let Ok(lines) = read {
+            if let Some(log) = self.log.as_mut() {
+                log.save(&lines);
+            }
             zoom::with_caption_text(snapshot, lines);
         }
     }
@@ -133,6 +160,28 @@ impl ZoomCaptions {
         }
         if let Some(ask) = &self.ask {
             let _ = ask.try_send(());
+        }
+    }
+}
+
+impl CaptionLog {
+    fn save(&mut self, lines: &[String]) {
+        if lines.is_empty() || self.last == lines {
+            return;
+        }
+        let at_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64);
+        let line = serde_json::json!({ "at_ms": at_ms, "lines": lines });
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let saved = options
+            .open(&self.path)
+            .and_then(|mut file| writeln!(file, "{line}"));
+        if saved.is_ok() {
+            self.last = lines.to_vec();
         }
     }
 }
