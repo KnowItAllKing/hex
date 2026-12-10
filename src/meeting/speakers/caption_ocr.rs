@@ -4,8 +4,8 @@
 //! recording: without the grant there is no text.
 //!
 //! With `HEX_ZOOM_CAPTION_LOG=1`, each new read is also saved to
-//! `zoom-captions.ndjson` in the meeting's folder (owner-only), for
-//! `scripts/zoom-eval.py` to check the names against.
+//! `zoom-captions.ndjson` in the meeting's folder (owner-only), to check
+//! the names against.
 
 use std::ffi::{CStr, CString, c_char};
 use std::io::Write;
