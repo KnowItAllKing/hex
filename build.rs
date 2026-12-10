@@ -105,6 +105,10 @@ fn main() {
     println!("cargo:rustc-link-lib=framework=CoreML");
     compile_swift_bridge("calendar", "HEXCalendarBridge", &[], None);
     println!("cargo:rustc-link-lib=framework=EventKit");
+    // Labs › Zoom speaker names reads Zoom's caption window as an image.
+    compile_swift_bridge("caption_ocr", "HEXCaptionOcrBridge", &[], None);
+    println!("cargo:rustc-link-lib=framework=ScreenCaptureKit");
+    println!("cargo:rustc-link-lib=framework=Vision");
     compile_permission_guide();
     println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
     for runtime in ["swift-5.5/macosx", "swift/macosx"] {

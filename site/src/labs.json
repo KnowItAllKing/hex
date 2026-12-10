@@ -1075,6 +1075,17 @@
       "title": "Google Meet speaker names"
     },
     {
+      "added": "2026-12-09",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "zoom-speaker-names",
+      "oses": [
+        "macos"
+      ],
+      "summary": "Name remote speakers in Zoom calls from who Zoom's captions show speaking",
+      "title": "Zoom speaker names"
+    },
+    {
       "added": "2026-12-03",
       "group": "dictation",
       "groupTitle": "Dictation",
