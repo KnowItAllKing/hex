@@ -451,6 +451,14 @@ fn lines_that_name_no_tile_start_no_caption() {
 
 static VOICE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+fn voice_or_zoom() -> [f32; 2] {
+    if VOICE.load(std::sync::atomic::Ordering::Relaxed) {
+        [0.05, 0.0]
+    } else {
+        [0.0, 0.05]
+    }
+}
+
 fn a_call_zoom_never_marks_the_user_in(lines: &[&str]) -> Snapshot {
     let caption_window = Node {
         description: Some("Closed caption subtitles".into()),
@@ -475,7 +483,7 @@ fn the_caption_speaker_who_talks_with_the_microphone_loud_is_the_user() {
     use std::sync::atomic::Ordering;
     let zoom = Recording {
         captions: Mutex::default(),
-        voice: || VOICE.load(Ordering::Relaxed),
+        levels: voice_or_zoom,
     };
     let mut said = String::from("hi");
     let mut look = |who: &str, voice: bool| {
@@ -516,7 +524,7 @@ fn the_caption_speaker_who_talks_with_the_microphone_loud_is_the_user() {
 fn nobody_is_taken_for_the_user_while_the_microphone_follows_everyone() {
     let zoom = Recording {
         captions: Mutex::default(),
-        voice: || true,
+        levels: || [0.05, 0.0],
     };
     let mut said = String::from("hi");
     for who in ["Carol", "Alice"].into_iter().cycle().take(40) {
@@ -530,4 +538,57 @@ fn nobody_is_taken_for_the_user_while_the_microphone_follows_everyone() {
             assert!(roster.iter().all(|person| !person.is_local), "{roster:?}");
         }
     }
+}
+
+fn taken_for_the_user(seen: &Observation, name: &str) -> bool {
+    match seen {
+        Observation::Active { roster, .. } => roster
+            .iter()
+            .any(|person| person.is_local && person.name == SpeakerName::parse(name)),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_microphone_hearing_the_room_under_zoom_audio_takes_nobody_for_the_user() {
+    let zoom = Recording {
+        captions: Mutex::default(),
+        levels: || [0.015, 0.03],
+    };
+    let mut said = String::from("hi");
+    for _ in 0..30 {
+        said.push_str(" more");
+        let seen = Observation::of(
+            &a_call_zoom_never_marks_the_user_in(&["Alice", "earlier", "Carol", &said]),
+            &zoom,
+        );
+        assert!(!taken_for_the_user(&seen, "Carol"));
+    }
+}
+
+#[test]
+fn the_user_guess_is_dropped_once_their_captions_come_with_zoom_audio() {
+    let zoom = Recording {
+        captions: Mutex::default(),
+        levels: voice_or_zoom,
+    };
+    let mut said = String::from("hi");
+    let mut look = |voice: bool| {
+        VOICE.store(voice, std::sync::atomic::Ordering::Relaxed);
+        said.push_str(" more");
+        Observation::of(
+            &a_call_zoom_never_marks_the_user_in(&["Alice", "earlier", "Carol", &said]),
+            &zoom,
+        )
+    };
+    let mut learned = false;
+    for _ in 0..12 {
+        learned |= taken_for_the_user(&look(true), "Carol");
+    }
+    assert!(learned);
+    let mut dropped = false;
+    for _ in 0..40 {
+        dropped |= !taken_for_the_user(&look(false), "Carol");
+    }
+    assert!(dropped);
 }
