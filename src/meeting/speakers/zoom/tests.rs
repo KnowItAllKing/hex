@@ -85,7 +85,10 @@ fn everyone() -> Vec<ObservedParticipant> {
 }
 
 fn recording() -> Box<dyn CallAppAdapter + Send> {
-    ADAPTER.fresh().unwrap()
+    Box::new(Recording {
+        captions: Mutex::default(),
+        account: || None,
+    })
 }
 
 fn floor(observation: &Observation) -> Option<AppParticipantId> {
@@ -249,23 +252,39 @@ fn a_new_caption_the_same_as_one_on_screen_is_still_new() {
 }
 
 #[test]
-fn two_remote_captions_at_once_leave_the_floor_nobodys() {
+fn an_older_caption_scrolling_or_misread_is_not_someone_speaking() {
+    let before: &[(&str, &str)] = &[("Alice", "one two three"), ("Bob", "four")];
+    let scrolled: &[(&str, &str)] = &[("Alice", "two three"), ("Bob", "four")];
+    let misread: &[(&str, &str)] = &[("Alice", "two thee"), ("Bob", "four")];
+    let bob: &[(&str, &str)] = &[("Alice", "two thee"), ("Bob", "four five")];
+    assert_eq!(
+        floors(&[Some(before), Some(scrolled), Some(misread), Some(bob)]),
+        [None, None, None, Some(id("Bob"))]
+    );
+}
+
+#[test]
+fn an_older_caption_that_gains_words_is_someone_talking_over() {
     let before: &[(&str, &str)] = &[("Alice", "one"), ("Bob", "two")];
-    let after: &[(&str, &str)] = &[("Alice", "one more"), ("Bob", "two more")];
-    assert_eq!(floors(&[Some(before), Some(after)]), [None, None]);
+    let over: &[(&str, &str)] = &[("Alice", "one more"), ("Bob", "two")];
+    let both: &[(&str, &str)] = &[("Alice", "one more"), ("Bob", "two more")];
+    assert_eq!(
+        floors(&[Some(before), Some(over), Some(both)]),
+        [None, Some(id("Alice")), None]
+    );
 }
 
 #[test]
 fn the_users_own_caption_is_theirs_and_leaves_a_lone_remote_speaker_the_floor() {
     let zoom = recording();
     let look = |said: &[(&str, &str)]| Observation::of(&a_call(Some(said)), &*zoom);
-    look(&[("Carol", "I"), ("Alice", "we")]);
-    let own = look(&[("Carol", "I think"), ("Alice", "we")]);
+    look(&[("Alice", "we"), ("Carol", "I")]);
+    let own = look(&[("Alice", "we"), ("Carol", "I think")]);
     assert_eq!(floor(&own), Some(own_id()));
     assert!(local_speaking(&own));
-    let both = look(&[("Carol", "I think so"), ("Alice", "we could")]);
+    let both = look(&[("Alice", "we"), ("Carol", "I think"), ("Alice", "we could")]);
     assert_eq!(floor(&both), Some(id("Alice")));
-    assert!(local_speaking(&both));
+    assert!(local_speaking(&both), "the user is still held");
 }
 
 #[test]
@@ -449,16 +468,6 @@ fn lines_that_name_no_tile_start_no_caption() {
     assert_eq!(look(&["Dana", "hello there"]), None);
 }
 
-static VOICE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-fn voice_or_zoom() -> [f32; 2] {
-    if VOICE.load(std::sync::atomic::Ordering::Relaxed) {
-        [0.05, 0.0]
-    } else {
-        [0.0, 0.05]
-    }
-}
-
 fn a_call_zoom_never_marks_the_user_in(lines: &[&str]) -> Snapshot {
     let caption_window = Node {
         description: Some("Closed caption subtitles".into()),
@@ -478,16 +487,18 @@ fn a_call_zoom_never_marks_the_user_in(lines: &[&str]) -> Snapshot {
     call
 }
 
+fn carol_on_this_mac() -> Option<String> {
+    Some("Carol".to_owned())
+}
+
 #[test]
-fn the_caption_speaker_who_talks_with_the_microphone_loud_is_the_user() {
-    use std::sync::atomic::Ordering;
+fn the_tile_named_for_this_macs_account_is_the_user() {
     let zoom = Recording {
         captions: Mutex::default(),
-        levels: voice_or_zoom,
+        account: carol_on_this_mac,
     };
     let mut said = String::from("hi");
-    let mut look = |who: &str, voice: bool| {
-        VOICE.store(voice, Ordering::Relaxed);
+    let mut look = |who: &str| {
         said.push_str(" more");
         let other = if who == "Alice" { "Carol" } else { "Alice" };
         Observation::of(
@@ -495,100 +506,50 @@ fn the_caption_speaker_who_talks_with_the_microphone_loud_is_the_user() {
             &zoom,
         )
     };
-    for _ in 0..12 {
-        look("Carol", true);
-    }
-    for _ in 0..12 {
-        look("Alice", false);
-    }
-    let seen = look("Alice", false);
+    look("Alice");
+    let seen = look("Alice");
     match &seen {
         Observation::Active { roster, .. } => {
             let carol = roster
                 .iter()
                 .find(|person| person.name == SpeakerName::parse("Carol"));
             assert!(carol.is_some_and(|person| person.is_local), "{roster:?}");
-            assert!(
-                carol.is_some_and(|person| person.id == id("Carol")),
-                "the user keeps the id they were seen under before: {roster:?}"
-            );
+            assert!(carol.is_some_and(|person| person.id == id("Carol")));
+            let alice = roster
+                .iter()
+                .find(|person| person.name == SpeakerName::parse("Alice"));
+            assert!(alice.is_some_and(|person| !person.is_local), "{roster:?}");
         }
         other => panic!("{other:?}"),
     }
     assert_eq!(floor(&seen), Some(id("Alice")));
-    let both = look("Carol", true);
-    assert!(local_speaking(&both));
+    look("Carol");
+    assert!(local_speaking(&look("Carol")));
 }
 
 #[test]
-fn nobody_is_taken_for_the_user_while_the_microphone_follows_everyone() {
-    let zoom = Recording {
-        captions: Mutex::default(),
-        levels: || [0.05, 0.0],
-    };
-    let mut said = String::from("hi");
-    for who in ["Carol", "Alice"].into_iter().cycle().take(40) {
-        said.push_str(" more");
-        let other = if who == "Alice" { "Carol" } else { "Alice" };
-        let seen = Observation::of(
-            &a_call_zoom_never_marks_the_user_in(&[other, "earlier", who, &said]),
-            &zoom,
-        );
-        if let Observation::Active { roster, .. } = seen {
-            assert!(roster.iter().all(|person| !person.is_local), "{roster:?}");
-        }
-    }
-}
-
-fn taken_for_the_user(seen: &Observation, name: &str) -> bool {
-    match seen {
-        Observation::Active { roster, .. } => roster
-            .iter()
-            .any(|person| person.is_local && person.name == SpeakerName::parse(name)),
-        other => panic!("{other:?}"),
-    }
+fn an_account_name_matches_one_tile_by_full_or_first_name() {
+    let names = ["Dana Reyes", "Dan Ortiz", "Sam", "Ann Lee", "Ann Ross"]
+        .map(|name| SpeakerName::parse(name).unwrap());
+    let user = |account: &str| tile_named_for(account, &names).map(|name| name.as_str().to_owned());
+    assert_eq!(user("Dana").as_deref(), Some("Dana Reyes"));
+    assert_eq!(user("dana reyes").as_deref(), Some("Dana Reyes"));
+    assert_eq!(user("Dan").as_deref(), Some("Dan Ortiz"));
+    assert_eq!(user("Sam").as_deref(), Some("Sam"));
+    assert_eq!(user("Dana Smith"), None);
+    assert_eq!(user("Ann"), None, "two tiles share the first name");
+    assert_eq!(user("  "), None);
 }
 
 #[test]
-fn a_microphone_hearing_the_room_under_zoom_audio_takes_nobody_for_the_user() {
-    let zoom = Recording {
-        captions: Mutex::default(),
-        levels: || [0.015, 0.03],
-    };
-    let mut said = String::from("hi");
-    for _ in 0..30 {
-        said.push_str(" more");
-        let seen = Observation::of(
-            &a_call_zoom_never_marks_the_user_in(&["Alice", "earlier", "Carol", &said]),
-            &zoom,
-        );
-        assert!(!taken_for_the_user(&seen, "Carol"));
-    }
-}
-
-#[test]
-fn the_user_guess_is_dropped_once_their_captions_come_with_zoom_audio() {
-    let zoom = Recording {
-        captions: Mutex::default(),
-        levels: voice_or_zoom,
-    };
-    let mut said = String::from("hi");
-    let mut look = |voice: bool| {
-        VOICE.store(voice, std::sync::atomic::Ordering::Relaxed);
-        said.push_str(" more");
-        Observation::of(
-            &a_call_zoom_never_marks_the_user_in(&["Alice", "earlier", "Carol", &said]),
-            &zoom,
-        )
-    };
-    let mut learned = false;
-    for _ in 0..12 {
-        learned |= taken_for_the_user(&look(true), "Carol");
-    }
-    assert!(learned);
-    let mut dropped = false;
-    for _ in 0..40 {
-        dropped |= !taken_for_the_user(&look(false), "Carol");
-    }
-    assert!(dropped);
+fn a_long_turn_zoom_splits_into_rows_keeps_its_speaker() {
+    let a1: &[(&str, &str)] = &[("Bob", "ok"), ("Alice", "one two")];
+    let a2: &[(&str, &str)] = &[("Bob", "ok"), ("Alice", "one two three")];
+    let split: &[(&str, &str)] = &[("Alice", "one two three"), ("Alice", "four")];
+    let scrolled: &[(&str, &str)] = &[("Alice", "three"), ("Alice", "four five")];
+    let alice = Some(id("Alice"));
+    assert_eq!(
+        floors(&[Some(a1), Some(a2), Some(split), Some(scrolled)]),
+        [None, alice.clone(), alice.clone(), alice]
+    );
 }
