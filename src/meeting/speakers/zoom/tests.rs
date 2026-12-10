@@ -553,3 +553,104 @@ fn a_long_turn_zoom_splits_into_rows_keeps_its_speaker() {
         [None, alice.clone(), alice.clone(), alice]
     );
 }
+
+fn a_call_in_order(order: &[&str], said: Option<&[(&str, &str)]>) -> Snapshot {
+    let mut children: Vec<Node> = order
+        .iter()
+        .map(|name| tile(&format!("{name}, Computer audio unmuted, Video on")))
+        .collect();
+    children.extend(said.map(captions));
+    snapshot(vec![window(children)])
+}
+
+#[test]
+fn only_one_tile_moving_to_the_end_among_the_same_names_is_a_speaker() {
+    let names = |list: &[&str]| -> Vec<SpeakerName> {
+        list.iter()
+            .map(|name| SpeakerName::parse(name).unwrap())
+            .collect()
+    };
+    let mover = |before: &[&str], now: &[&str]| {
+        moved_to_the_end(&names(before), &names(now)).map(|name| name.as_str().to_owned())
+    };
+    assert_eq!(
+        mover(&["A", "B", "C"], &["A", "C", "B"]).as_deref(),
+        Some("B")
+    );
+    assert_eq!(
+        mover(&["A", "B", "C"], &["B", "C", "A"]).as_deref(),
+        Some("A")
+    );
+    assert_eq!(mover(&["A"], &["B"]).as_deref(), Some("B"), "speaker view");
+    assert_eq!(mover(&["A", "B", "C"], &["A", "B", "C"]), None);
+    assert_eq!(mover(&["A", "B", "C"], &["B", "A", "C"]), None);
+    assert_eq!(mover(&["A", "B", "C"], &["C", "A", "B"]), None);
+    assert_eq!(mover(&["A", "B"], &["A", "B", "D"]), None, "someone joined");
+    assert_eq!(
+        mover(&["A", "B", "C"], &["A", "B", "D"]),
+        None,
+        "a new page"
+    );
+}
+
+#[test]
+fn without_captions_the_tile_zoom_moves_to_the_end_holds_the_floor() {
+    let zoom = recording();
+    let look = |order: &[&str]| floor(&Observation::of(&a_call_in_order(order, None), &*zoom));
+    assert_eq!(look(&["Alice", "Bob", "Carol (me)"]), None);
+    assert_eq!(look(&["Bob", "Carol (me)", "Alice"]), None, "a look later");
+    assert_eq!(look(&["Bob", "Carol (me)", "Alice"]), Some(id("Alice")));
+    assert_eq!(look(&["Bob", "Carol (me)", "Alice"]), Some(id("Alice")));
+    look(&["Carol (me)", "Alice", "Bob"]);
+    assert_eq!(look(&["Carol (me)", "Alice", "Bob"]), Some(id("Bob")));
+    look(&["Alice", "Bob", "Carol (me)"]);
+    assert_eq!(
+        look(&["Alice", "Bob", "Carol (me)"]),
+        None,
+        "the user talking ends the remote floor"
+    );
+}
+
+#[test]
+fn the_tile_zoom_moved_settles_two_captions_moving_at_once() {
+    let zoom = recording();
+    let look = |order: &[&str], said: &[(&str, &str)]| {
+        floor(&Observation::of(
+            &a_call_in_order(order, Some(said)),
+            &*zoom,
+        ))
+    };
+    let first = ["Alice", "Bob", "Carol (me)"];
+    let moved = ["Alice", "Carol (me)", "Bob"];
+    look(&first, &[("Alice", "one"), ("Bob", "two")]);
+    look(&moved, &[("Alice", "one"), ("Bob", "two")]);
+    assert_eq!(
+        look(&moved, &[("Alice", "one more"), ("Bob", "two more")]),
+        Some(id("Bob"))
+    );
+}
+
+#[test]
+fn the_moved_tile_gives_the_floor_before_its_caption_shows() {
+    let zoom = recording();
+    let look = |order: &[&str], said: &[(&str, &str)]| {
+        floor(&Observation::of(
+            &a_call_in_order(order, Some(said)),
+            &*zoom,
+        ))
+    };
+    let first = ["Alice", "Bob", "Carol (me)"];
+    let moved = ["Alice", "Carol (me)", "Bob"];
+    let still: &[(&str, &str)] = &[("Alice", "done")];
+    look(&first, still);
+    look(&moved, still);
+    assert_eq!(look(&moved, still), Some(id("Bob")));
+    for _ in 0..PAUSE_LOOKS {
+        look(&moved, still);
+    }
+    assert_eq!(
+        look(&moved, still),
+        None,
+        "captions say nobody for long enough"
+    );
+}
