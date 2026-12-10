@@ -253,6 +253,7 @@ mod live {
                 first_audio,
                 stopped,
                 reading: lab_on,
+                late_ms: 0,
             };
             let directory = directory.to_path_buf();
             Self::spawn(clock, move |mut clock| {
@@ -271,6 +272,7 @@ mod live {
                 }
                 if app == CallApp::Bundle(zoom::BUNDLE_ID) {
                     clock.reading = reading_zoom;
+                    clock.late_ms = zoom::CAPTIONS_LATE_MS;
                 }
                 let adapter = for_recording(adapter);
                 let _ = model::installed_or_kick_background();
@@ -461,6 +463,9 @@ mod live {
         pub(super) stopped: Receiver<()>,
         /// Whether the reader may still read: the lab's switch.
         pub(super) reading: fn() -> bool,
+        /// How much later than a speaking mark the app shows who spoke,
+        /// taken off every look's time.
+        pub(super) late_ms: u64,
     }
 
     impl Clock {
@@ -481,7 +486,8 @@ mod live {
     impl CaptureClock for Clock {
         fn now_ms(&self) -> u64 {
             let now_us = self.capture.elapsed().as_micros() as u64;
-            now_us.saturating_sub(self.first_audio_us().unwrap_or(now_us)) / 1_000
+            (now_us.saturating_sub(self.first_audio_us().unwrap_or(now_us)) / 1_000)
+                .saturating_sub(self.late_ms)
         }
 
         /// No look is made before the first audio: the transcript has no line
