@@ -77,10 +77,11 @@ jobs:
       upstream: ${{ needs.plan.outputs.upstream }}
     secrets: inherit
 
-  # GitHub often has no macos-26 runner free; macos-15 carries Xcode 26 too.
+  # GitHub often has no macos-26 runner free, which cancels the job; macos-15
+  # carries Xcode 26 too.
   build-fallback:
     needs: [plan, build]
-    if: always() && needs.plan.outputs.build == 'true' && needs.build.result == 'failure'
+    if: ${{ !cancelled() && needs.plan.outputs.build == 'true' && needs.build.result != 'success' }}
     permissions:
       contents: write
     uses: ./.github/workflows/zoom-build.yml
