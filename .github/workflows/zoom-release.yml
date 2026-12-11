@@ -1,8 +1,10 @@
 name: Zoom release
 
-# Fork only. Rebases this branch onto upstream dev inside the runner, checks
-# and builds Hex Test.app, and publishes it as a release. Nothing is pushed
-# back, so it needs no token beyond GITHUB_TOKEN.
+# Fork only. Fast-forwards the fork's dev, rebases this branch onto upstream
+# dev, checks and builds Hex Test.app, pushes the rebased branch back, and
+# publishes it as a release. GITHUB_TOKEN cannot push upstream commits that
+# change workflow files; a FORK_PUSH_TOKEN secret (contents and workflows
+# write on this fork) covers that, and without it those pushes only warn.
 on:
   schedule:
     - cron: "17 */2 * * *"
@@ -31,7 +33,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       actions: write
-      contents: read
+      contents: write
     outputs:
       build: ${{ steps.plan.outputs.build }}
       upstream: ${{ steps.plan.outputs.upstream }}
@@ -41,8 +43,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh workflow list -R "$GITHUB_REPOSITORY" --all --json path,state \
-            --jq '.[] | select(.state == "active" and .path != ".github/workflows/zoom-release.yml") | .path' |
+            --jq '.[] | select(.state == "active" and (.path | test("/zoom-(release|build)\\.yml$") | not)) | .path' |
             while read -r path; do gh workflow disable "$(basename "$path")" -R "$GITHUB_REPOSITORY"; done
+      - name: Fast-forward the fork's dev
+        env:
+          GH_TOKEN: ${{ secrets.FORK_PUSH_TOKEN || github.token }}
+        run: |
+          gh api -X POST "repos/$GITHUB_REPOSITORY/merge-upstream" -f branch=dev --jq .message ||
+            echo "::warning::Could not fast-forward dev; upstream may have changed workflow files, which needs FORK_PUSH_TOKEN"
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -61,88 +69,22 @@ jobs:
   build:
     needs: plan
     if: needs.plan.outputs.build == 'true'
-    runs-on: macos-26
-    timeout-minutes: 240
     permissions:
       contents: write
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Rebase onto upstream dev
-        env:
-          UP: ${{ needs.plan.outputs.upstream }}
-        run: |
-          git config user.name "zoom-release"
-          git config user.email "zoom-release@users.noreply.github.com"
-          git fetch -q "$UPSTREAM" "$UP"
-          git rebase -q "$UP"
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          toolchain: stable
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          cache-on-failure: true
-      - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2
-        with:
-          tool: cargo-nextest
-      - name: Install the Metal toolchain
-        run: xcrun --sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
-      - run: cargo clippy --locked --bin hex -- -D warnings
-      - run: cargo nextest run --locked --profile ci --bin hex -E 'test(/meeting::speakers::zoom|labs/)'
-      - name: Build Hex Test.app
-        run: |
-          bundle=$(HEX_TEST_BUILD=1 scripts/build-app.sh)
-          mkdir -p "$RUNNER_TEMP/out"
-          ditto -c -k --sequesterRsrc --keepParent "$bundle" "$RUNNER_TEMP/out/Hex-Test-zoom-speaker-names-arm64.zip"
-          (cd "$RUNNER_TEMP/out" && shasum -a 256 Hex-Test-zoom-speaker-names-arm64.zip >SHA256SUMS)
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-          UP: ${{ needs.plan.outputs.upstream }}
-        run: |
-          out="$RUNNER_TEMP/out"
-          sha=$(cut -d' ' -f1 "$out/SHA256SUMS")
-          last=$(gh release list -R "$GITHUB_REPOSITORY" --limit 100 --json tagName \
-            --jq "[.[].tagName | select(startswith(\"$PREFIX\")) | ltrimstr(\"$PREFIX\") | tonumber] | max // 0")
-          n=$((last + 1))
-          cat >"$out/notes.md" <<EOF
-          Unofficial build of Hex that names remote speakers in Zoom calls from Zoom's closed captions. Built from \`${GITHUB_REF_NAME}\` (\`${GITHUB_SHA::9}\`) rebased onto upstream \`dev\` at \`${UP::9}\`. Tracking issue: anomalyco/hex#3611.
+    uses: ./.github/workflows/zoom-build.yml
+    with:
+      runner: macos-26
+      upstream: ${{ needs.plan.outputs.upstream }}
+    secrets: inherit
 
-          It installs as **Hex Test**, a separate app with its own settings, data and permissions, so it sits beside the official Hex without touching it. It never checks for updates. The newest build is always at https://github.com/${GITHUB_REPOSITORY}/releases/latest.
-
-          ### Install (Apple silicon, macOS 15+)
-
-          1. Download \`Hex-Test-zoom-speaker-names-arm64.zip\`, unzip it, and move \`Hex Test.app\` to \`/Applications\`.
-          2. This build isn't notarized, so clear the download quarantine once:
-             \`\`\`sh
-             xattr -dr com.apple.quarantine "/Applications/Hex Test.app"
-             \`\`\`
-          3. Open it and go through setup. Then turn on **Meetings** and **Speaker names**, and under **Labs** turn on **Zoom speaker names**.
-
-          ### Using it
-
-          - Turn on closed captions in Zoom during the call.
-          - If Zoom shows captions in their own window, keep that window open. Hex reads it as an image, which needs **Screen Recording** (System Settings › Privacy & Security). Hex never prompts for it.
-          - Remote lines get the name of whoever's caption is still being written. Lines Hex isn't sure about stay "Them".
-
-          ### Limits
-
-          - No captions means no names, except on a call with just one other person.
-          - Two people with the same display name count as one.
-          - Captions show up 1.5 to 2 s late, so the first words of a quick handoff may go unnamed.
-
-          SHA-256: \`${sha}\`
-
-          <!-- built-from: ${UP} ${GITHUB_SHA} -->
-          EOF
-          gh release create "$PREFIX$n" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
-            --title "Hex Test: Zoom speaker names (v$n)" --notes-file "$out/notes.md" \
-            "$out/Hex-Test-zoom-speaker-names-arm64.zip" "$out/SHA256SUMS"
-          gh release list -R "$GITHUB_REPOSITORY" --limit 100 --json tagName \
-            --jq "[.[].tagName | select(startswith(\"$PREFIX\")) | ltrimstr(\"$PREFIX\") | tonumber] | sort | reverse | .[$KEEP:][]" |
-            while read -r stale; do gh release delete "$PREFIX$stale" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag; done
+  # GitHub often has no macos-26 runner free; macos-15 carries Xcode 26 too.
+  build-fallback:
+    needs: [plan, build]
+    if: always() && needs.plan.outputs.build == 'true' && needs.build.result == 'failure'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/zoom-build.yml
+    with:
+      runner: macos-15
+      upstream: ${{ needs.plan.outputs.upstream }}
+    secrets: inherit
