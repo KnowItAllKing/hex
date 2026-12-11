@@ -598,11 +598,18 @@ fn without_captions_the_tile_zoom_moves_to_the_end_holds_the_floor() {
     let zoom = recording();
     let look = |order: &[&str]| floor(&Observation::of(&a_call_in_order(order, None), &*zoom));
     assert_eq!(look(&["Alice", "Bob", "Carol (me)"]), None);
-    assert_eq!(look(&["Bob", "Carol (me)", "Alice"]), None, "a look later");
+    assert_eq!(
+        look(&["Bob", "Carol (me)", "Alice"]),
+        None,
+        "two looks later"
+    );
+    assert_eq!(look(&["Bob", "Carol (me)", "Alice"]), None);
     assert_eq!(look(&["Bob", "Carol (me)", "Alice"]), Some(id("Alice")));
     assert_eq!(look(&["Bob", "Carol (me)", "Alice"]), Some(id("Alice")));
     look(&["Carol (me)", "Alice", "Bob"]);
+    look(&["Carol (me)", "Alice", "Bob"]);
     assert_eq!(look(&["Carol (me)", "Alice", "Bob"]), Some(id("Bob")));
+    look(&["Alice", "Bob", "Carol (me)"]);
     look(&["Alice", "Bob", "Carol (me)"]);
     assert_eq!(
         look(&["Alice", "Bob", "Carol (me)"]),
@@ -624,6 +631,7 @@ fn the_tile_zoom_moved_settles_two_captions_moving_at_once() {
     let moved = ["Alice", "Carol (me)", "Bob"];
     look(&first, &[("Alice", "one"), ("Bob", "two")]);
     look(&moved, &[("Alice", "one"), ("Bob", "two")]);
+    look(&moved, &[("Alice", "one"), ("Bob", "two")]);
     assert_eq!(
         look(&moved, &[("Alice", "one more"), ("Bob", "two more")]),
         Some(id("Bob"))
@@ -643,6 +651,7 @@ fn the_moved_tile_gives_the_floor_before_its_caption_shows() {
     let moved = ["Alice", "Carol (me)", "Bob"];
     let still: &[(&str, &str)] = &[("Alice", "done")];
     look(&first, still);
+    look(&moved, still);
     look(&moved, still);
     assert_eq!(look(&moved, still), Some(id("Bob")));
     for _ in 0..PAUSE_LOOKS {
