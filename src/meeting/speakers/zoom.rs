@@ -108,10 +108,10 @@ fn tile_named_for<'a>(account: &str, tile_names: &'a [SpeakerName]) -> Option<&'
 
 /// Zoom moves whoever starts talking to the end of its tiles' Accessibility
 /// order, in gallery view too, where nothing moves on screen; speaker view
-/// renames its one tile. That comes about 1 s after they start, before
-/// their caption, so it counts from a look later, to line up with
+/// renames its one tile. That comes about 0.3 s after they start, before
+/// their caption, so it counts from two looks later, to line up with
 /// [`CAPTIONS_LATE_MS`].
-const TILE_LATE_LOOKS: u64 = 1;
+const TILE_LATE_LOOKS: u64 = 2;
 
 #[derive(Default)]
 struct TileOrder {
