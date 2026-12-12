@@ -19,6 +19,7 @@ env:
   PREFIX: zoom-speaker-names-v
   KEEP: "3"
   UP: ${{ inputs.upstream }}
+  IDENTITY: Hex Test Local Signing
 
 jobs:
   build:
@@ -61,12 +62,33 @@ jobs:
         run: xcrun --sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
       - run: cargo clippy --locked --bin hex -- -D warnings
       - run: cargo nextest run --locked --profile ci --bin hex -E 'test(/meeting::speakers::zoom|labs/)'
+      - name: Import the Hex Test signing certificate
+        env:
+          P12: ${{ secrets.HEX_TEST_SIGNING_P12 }}
+          P12_PASSWORD: ${{ secrets.HEX_TEST_SIGNING_PASSWORD }}
+        run: |
+          if [ -z "$P12" ] || [ -z "$P12_PASSWORD" ]; then
+            echo "::error::HEX_TEST_SIGNING_P12 and HEX_TEST_SIGNING_PASSWORD are required, or updates lose their permissions"
+            exit 1
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -hex 16)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$P12" | base64 -d >"$RUNNER_TEMP/signing.p12"
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign >/dev/null
+          rm "$RUNNER_TEMP/signing.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
       - name: Build Hex Test.app
         run: |
-          bundle=$(HEX_TEST_BUILD=1 scripts/build-app.sh)
+          bundle=$(HEX_TEST_BUILD=1 HEX_TEST_SIGN_IDENTITY="$IDENTITY" scripts/build-app.sh)
+          codesign --verify --strict -R="$(sed -n "s/^requirement='\(.*\)'$/\1/p" scripts/update-hex-test.sh)" "$bundle"
           mkdir -p "$RUNNER_TEMP/out"
           ditto -c -k --sequesterRsrc --keepParent "$bundle" "$RUNNER_TEMP/out/Hex-Test-zoom-speaker-names-arm64.zip"
           (cd "$RUNNER_TEMP/out" && shasum -a 256 Hex-Test-zoom-speaker-names-arm64.zip >SHA256SUMS)
+          cp scripts/update-hex-test.sh "$RUNNER_TEMP/out/"
       - name: Push the rebased branch
         id: push
         env:
@@ -102,14 +124,15 @@ jobs:
 
           It installs as **Hex Test**, a separate app with its own settings, data and permissions, so it sits beside the official Hex without touching it. It never checks for updates. The newest build is always at https://github.com/${GITHUB_REPOSITORY}/releases/latest.
 
-          ### Install (Apple silicon, macOS 15+)
+          ### Install or update (Apple silicon, macOS 15+)
 
-          1. Download \`Hex-Test-zoom-speaker-names-arm64.zip\`, unzip it, and move \`Hex Test.app\` to \`/Applications\`.
-          2. This build isn't notarized, so clear the download quarantine once:
-             \`\`\`sh
-             xattr -dr com.apple.quarantine "/Applications/Hex Test.app"
-             \`\`\`
-          3. Open it and go through setup. Then turn on **Meetings** and **Speaker names**, and under **Labs** turn on **Zoom speaker names**.
+          \`\`\`sh
+          curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/update-hex-test.sh | sh
+          \`\`\`
+
+          It downloads the newest build, checks its checksum and signature, and replaces \`/Applications/Hex Test.app\`. Run it again any time to update; it won't quit Hex Test during a meeting. Every build is signed with the same certificate, so macOS keeps Hex Test's permissions across updates.
+
+          The first time, open Hex Test and go through setup. Then turn on **Meetings** and **Speaker names**, and under **Labs** turn on **Zoom speaker names**.
 
           ### How it names people
 
@@ -123,7 +146,6 @@ jobs:
           - Quick replies like "yeah" or "thanks" often stay "Them": Zoom doesn't move a tile for them.
           - Two people with the same display name count as one.
           - The first or last word of a quick handoff can go to the wrong person.
-          - macOS asks again for permissions after every update, because these builds are ad-hoc signed.
 
           SHA-256: \`${sha256}\`
 
@@ -131,7 +153,7 @@ jobs:
           EOF
           gh release create "$PREFIX$n" -R "$GITHUB_REPOSITORY" --target "$SHA" --latest \
             --title "Hex Test: Zoom speaker names (v$n)" --notes-file "$out/notes.md" \
-            "$out/Hex-Test-zoom-speaker-names-arm64.zip" "$out/SHA256SUMS"
+            "$out/Hex-Test-zoom-speaker-names-arm64.zip" "$out/SHA256SUMS" "$out/update-hex-test.sh"
           gh release list -R "$GITHUB_REPOSITORY" --limit 100 --json tagName \
             --jq "[.[].tagName | select(startswith(\"$PREFIX\")) | ltrimstr(\"$PREFIX\") | tonumber] | sort | reverse | .[$KEEP:][]" |
             while read -r stale; do gh release delete "$PREFIX$stale" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag; done
