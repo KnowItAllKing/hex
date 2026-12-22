@@ -112,7 +112,7 @@ pub trait CallAppAdapter: Sync {
     /// [`Observation::of`]: of a snapshot read whole, with a window in it.
     fn observe(&self, snapshot: &Snapshot) -> Observation;
 
-    /// Per-recording state for apps that compare looks (Zoom's captions).
+    /// Per-recording state for apps that compare looks (Zoom's tile order).
     fn fresh(&self) -> Option<Box<dyn CallAppAdapter + Send>> {
         None
     }

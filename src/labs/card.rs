@@ -479,7 +479,7 @@ impl Feature {
                 "Name remote speakers in calls you take in the installed Google Meet app, from who its window shows speaking"
             }
             Self::ZoomSpeakerNames => {
-                "Name remote speakers in Zoom calls from who Zoom's captions show speaking"
+                "Name remote speakers in Zoom calls from who Zoom marks as speaking"
             }
             Self::KeepBluetoothMicWarm => {
                 "Keep a Bluetooth headset's microphone open between dictations so recording starts right away. Headset audio stays in call quality while it's open."

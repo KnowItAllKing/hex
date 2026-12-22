@@ -41,8 +41,6 @@ use super::{MeetingManifest, MeetingSource, TranscriptEntry};
 mod adapter;
 mod calibrate;
 mod campplus;
-#[cfg(target_os = "macos")]
-mod caption_ocr;
 pub(super) mod diarize;
 mod evidence;
 mod fbank;

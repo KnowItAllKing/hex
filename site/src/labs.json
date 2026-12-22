@@ -1104,7 +1104,7 @@
       "oses": [
         "macos"
       ],
-      "summary": "Name remote speakers in Zoom calls from who Zoom's captions show speaking",
+      "summary": "Name remote speakers in Zoom calls from who Zoom marks as speaking",
       "title": "Zoom speaker names"
     },
     {

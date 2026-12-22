@@ -132,7 +132,7 @@ impl FloorTransitionTracker {
 /// Confirmed remote `Holder(A) -> Holder(B)` floor transition timestamps read
 /// from `speakers.ndjson` in `directory`, or empty when absent or unreadable.
 pub(in crate::meeting) fn floor_transitions(directory: &Path) -> Vec<u64> {
-    if floor_comes_from_captions(directory) {
+    if floor_trails_the_audio(directory) {
         return Vec::new();
     }
     let Ok(saved) = evidence::read(directory) else {
@@ -145,9 +145,9 @@ pub(in crate::meeting) fn floor_transitions(directory: &Path) -> Vec<u64> {
     out
 }
 
-/// Zoom's floor comes from captions that trail the audio by a second or more,
-/// too late to cut the transcript at.
-fn floor_comes_from_captions(directory: &Path) -> bool {
+/// Zoom's floor comes from its tile order, which trails the audio by about
+/// half a second, too late to cut the transcript at.
+fn floor_trails_the_audio(directory: &Path) -> bool {
     let zoom = crate::meeting::detection::MeetingSource::Zoom.label();
     crate::meeting::read_manifest(directory)
         .is_ok_and(|manifest| manifest.app.as_deref() == Some(zoom))
@@ -272,13 +272,10 @@ mod live {
                 }
                 if app == CallApp::Bundle(zoom::BUNDLE_ID) {
                     clock.reading = reading_zoom;
-                    clock.late_ms = zoom::CAPTIONS_LATE_MS;
+                    clock.late_ms = zoom::TILES_LATE_MS;
                 }
                 let adapter = for_recording(adapter);
                 let _ = model::installed_or_kick_background();
-                #[cfg(target_os = "macos")]
-                let mut zoom_captions = (app == CallApp::Bundle(zoom::BUNDLE_ID))
-                    .then(|| super::super::caption_ocr::ZoomCaptions::for_meeting(&directory));
                 #[cfg(target_os = "macos")]
                 let (pace_ms, mut windows) = {
                     let tiles = tile_predicate(app);
@@ -299,16 +296,7 @@ mod live {
                     };
                     (POLL_MS, AppWindows::of_web_app(bundle_id, find, LOOK))
                 };
-                let snapshot = || {
-                    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-                    let mut snapshot = windows.snapshot();
-                    #[cfg(target_os = "macos")]
-                    if let Some(captions) = zoom_captions.as_mut() {
-                        captions.fill(&mut snapshot);
-                    }
-                    snapshot
-                };
-                // See `floor_comes_from_captions`.
+                // See `floor_trails_the_audio`.
                 let unshared = FloorTransitions::default();
                 let transitions = if app == CallApp::Bundle(zoom::BUNDLE_ID) {
                     &unshared
@@ -319,7 +307,7 @@ mod live {
                     pace_ms,
                     &directory,
                     &*adapter,
-                    snapshot,
+                    || windows.snapshot(),
                     &mut clock,
                     transitions,
                 );

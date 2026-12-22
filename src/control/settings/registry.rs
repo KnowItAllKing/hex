@@ -903,7 +903,7 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "labs.zoom_speaker_names",
         Kind::Bool,
-        "Labs: with meetings.speaker_names on, while a meeting records a call in Zoom's desktop app, Hex reads Zoom's meeting window through Accessibility, takes who is speaking from Zoom's closed captions when they are on, and names remote speakers in the transcript; caption text is never kept (macOS)",
+        "Labs: with meetings.speaker_names on, while a meeting records a call in Zoom's desktop app, Hex reads Zoom's meeting window through Accessibility, takes who is speaking from the tile Zoom last moved to the end, and names remote speakers in the transcript (macOS)",
     ),
     key(
         "labs.hide_meeting_menu_bar_timer",

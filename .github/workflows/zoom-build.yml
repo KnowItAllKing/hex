@@ -136,8 +136,7 @@ jobs:
 
           ### How it names people
 
-          - Zoom moves whoever starts talking to the end of its tile list, in gallery view too. Hex reads that through Accessibility, so it works with captions off.
-          - With Zoom's closed captions on, Hex also follows whose caption is being written, which helps when people talk over each other. If Zoom shows captions in their own window, keep it open: Hex reads it as an image, which needs **Screen Recording** (System Settings › Privacy & Security). Hex never prompts for it.
+          - Zoom moves whoever starts talking to the end of its tile list, in gallery view too. Hex reads that through Accessibility. Captions and Screen Recording aren't needed.
           - Hex knows which tile is you from your Mac account's name.
           - Lines Hex isn't sure about stay "Them".
 
